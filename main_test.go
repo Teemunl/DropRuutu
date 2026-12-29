@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -318,5 +319,43 @@ func TestFileServer(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestIndexNoExternalAssets(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	handleIndex(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Expected status 200 for GET /, got %d", rec.Code)
+	}
+
+	body := rec.Body.String()
+
+	forbidden := []string{
+		"https://",
+		"cdn.jsdelivr.net",
+		"bootstrap.min.css",
+		"bootstrap-icons.css",
+		"bootstrap.bundle.min.js",
+		"bootstrap.Modal",
+	}
+	for _, needle := range forbidden {
+		if strings.Contains(body, needle) {
+			t.Errorf("GET / response must not contain %q", needle)
+		}
+	}
+
+	required := []string{
+		`<dialog class="fs-dialog" id="createFolderModal"`,
+		`<dialog class="fs-dialog" id="qrModal"`,
+		`id="icon-qr-code"`,
+		`id="icon-exclamation-triangle"`,
+	}
+	for _, needle := range required {
+		if !strings.Contains(body, needle) {
+			t.Errorf("GET / response missing expected local UI markup %q", needle)
+		}
+	}
 }
 
