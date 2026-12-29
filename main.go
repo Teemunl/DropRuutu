@@ -3,7 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
-	_ "embed"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -28,6 +29,11 @@ var indexHTML []byte
 
 //go:embed static/css/style.css
 var styleCSS []byte
+
+//go:embed static/vendor
+var vendorFS embed.FS
+
+const immutableCacheControl = "public, max-age=31536000, immutable"
 
 var (
 	uploadDir = "./uploads"
@@ -105,33 +111,7 @@ func main() {
 		log.Fatalf("Failed to create upload directory %s: %v", uploadDir, err)
 	}
 
-	mux := http.NewServeMux()
-
-	// Static CSS endpoint
-	mux.HandleFunc("GET /css/style.css", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-		w.Header().Set("Pragma", "no-cache")
-		w.Header().Set("Expires", "0")
-		w.Write(styleCSS)
-	})
-
-	// Root UI & folder UI view
-	mux.HandleFunc("GET /", handleIndex)
-	mux.HandleFunc("GET /folder/{name...}", handleFolderView)
-
-	// API for dynamic asynchronous folder exploration
-	mux.HandleFunc("GET /api/folder", handleAPIFolder)
-	mux.HandleFunc("GET /api/info", handleAPIInfo)
-	mux.HandleFunc("GET /api/qr", handleQRCode)
-
-	// Actions
-	mux.HandleFunc("POST /folder", handleCreateFolder)
-	mux.HandleFunc("POST /upload", handleUpload)
-	mux.HandleFunc("GET /download/{path...}", handleDownloadFile)
-	mux.HandleFunc("GET /download-folder/{folder...}", handleDownloadFolderZip)
-	mux.HandleFunc("POST /delete", handleDelete)
-	mux.HandleFunc("POST /move", handleMove)
+	mux := newMux()
 
 	addr := ":" + port
 	hostname, _ := os.Hostname()
@@ -180,6 +160,67 @@ func main() {
 	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("Server error: %v", err)
 	}
+}
+
+func newMux() *http.ServeMux {
+	mux := http.NewServeMux()
+
+	// Static CSS endpoint
+	mux.HandleFunc("GET /css/style.css", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+		w.Header().Set("Pragma", "no-cache")
+		w.Header().Set("Expires", "0")
+		w.Write(styleCSS)
+	})
+
+	// Embedded versioned vendor assets with immutable caching
+	mux.HandleFunc("GET /static/vendor/{path...}", handleVendorAssets)
+
+	// Root UI & folder UI view
+	mux.HandleFunc("GET /", handleIndex)
+	mux.HandleFunc("GET /folder/{name...}", handleFolderView)
+
+	// API for dynamic asynchronous folder exploration
+	mux.HandleFunc("GET /api/folder", handleAPIFolder)
+	mux.HandleFunc("GET /api/info", handleAPIInfo)
+	mux.HandleFunc("GET /api/qr", handleQRCode)
+
+	// Actions
+	mux.HandleFunc("POST /folder", handleCreateFolder)
+	mux.HandleFunc("POST /upload", handleUpload)
+	mux.HandleFunc("GET /download/{path...}", handleDownloadFile)
+	mux.HandleFunc("GET /download-folder/{folder...}", handleDownloadFolderZip)
+	mux.HandleFunc("POST /delete", handleDelete)
+	mux.HandleFunc("POST /move", handleMove)
+
+	return mux
+}
+
+func handleVendorAssets(w http.ResponseWriter, r *http.Request) {
+	relPath := strings.TrimPrefix(path.Clean("/"+r.PathValue("path")), "/")
+	if relPath == "" {
+		http.NotFound(w, r)
+		return
+	}
+
+	embedPath := path.Join("static/vendor", relPath)
+	data, err := vendorFS.ReadFile(embedPath)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	switch strings.ToLower(path.Ext(embedPath)) {
+	case ".css":
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	case ".js":
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	case ".woff2":
+		w.Header().Set("Content-Type", "font/woff2")
+	}
+	w.Header().Set("Cache-Control", immutableCacheControl)
+	http.ServeContent(w, r, path.Base(embedPath), time.Time{}, bytes.NewReader(data))
 }
 
 func getLocalIP() string {

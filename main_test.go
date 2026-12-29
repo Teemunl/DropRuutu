@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -315,6 +316,118 @@ func TestFileServer(t *testing.T) {
 			resolved, err := resolveSafe(path)
 			if err == nil {
 				t.Errorf("Security flaw! Malicious path %q was accepted and resolved to %q", path, resolved)
+			}
+		}
+	})
+}
+
+func TestVendorAssets(t *testing.T) {
+	server := httptest.NewServer(newMux())
+	defer server.Close()
+
+	t.Run("GET / has no external https asset links and loads deferred local Bootstrap", func(t *testing.T) {
+		resp, err := http.Get(server.URL + "/")
+		if err != nil {
+			t.Fatalf("Failed to GET /: %v", err)
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("Expected 200, got %d", resp.StatusCode)
+		}
+
+		bodyBytes, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("Failed to read body: %v", err)
+		}
+		html := string(bodyBytes)
+
+		if strings.Contains(html, "https://") {
+			t.Errorf("Expected GET / to contain no https:// asset links")
+		}
+		if strings.Contains(html, "cdn.jsdelivr.net") {
+			t.Errorf("Expected GET / to contain no cdn.jsdelivr.net references")
+		}
+
+		expectedSnippets := []string{
+			`<link rel="stylesheet" href="/static/vendor/bootstrap-5.3.1/bootstrap.min.css">`,
+			`<link rel="stylesheet" href="/static/vendor/bootstrap-icons-1.10.5/bootstrap-icons.css">`,
+			`<script src="/static/vendor/bootstrap-5.3.1/bootstrap.bundle.min.js" defer></script>`,
+		}
+		for _, snippet := range expectedSnippets {
+			if !strings.Contains(html, snippet) {
+				t.Errorf("Expected GET / to contain %q", snippet)
+			}
+		}
+	})
+
+	vendorAssets := []struct {
+		path        string
+		contentType string
+	}{
+		{
+			path:        "/static/vendor/bootstrap-5.3.1/bootstrap.min.css",
+			contentType: "text/css; charset=utf-8",
+		},
+		{
+			path:        "/static/vendor/bootstrap-5.3.1/bootstrap.bundle.min.js",
+			contentType: "text/javascript; charset=utf-8",
+		},
+		{
+			path:        "/static/vendor/bootstrap-icons-1.10.5/bootstrap-icons.css",
+			contentType: "text/css; charset=utf-8",
+		},
+		{
+			path:        "/static/vendor/bootstrap-icons-1.10.5/fonts/bootstrap-icons.woff2",
+			contentType: "font/woff2",
+		},
+	}
+
+	for _, asset := range vendorAssets {
+		t.Run("GET "+asset.path, func(t *testing.T) {
+			resp, err := http.Get(server.URL + asset.path)
+			if err != nil {
+				t.Fatalf("Failed to GET %s: %v", asset.path, err)
+			}
+			defer resp.Body.Close()
+
+			if resp.StatusCode != http.StatusOK {
+				t.Errorf("Expected 200 for %s, got %d", asset.path, resp.StatusCode)
+			}
+			if got := resp.Header.Get("Content-Type"); got != asset.contentType {
+				t.Errorf("Expected Content-Type %q for %s, got %q", asset.contentType, asset.path, got)
+			}
+			if got := resp.Header.Get("Cache-Control"); got != immutableCacheControl {
+				t.Errorf("Expected Cache-Control %q for %s, got %q", immutableCacheControl, asset.path, got)
+			}
+
+			bodyBytes, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatalf("Failed to read body for %s: %v", asset.path, err)
+			}
+			if len(bodyBytes) == 0 {
+				t.Errorf("Expected non-empty body for %s", asset.path)
+			}
+		})
+	}
+
+	t.Run("Missing and directory vendor paths return 404 without immutable caching", func(t *testing.T) {
+		for _, badPath := range []string{
+			"/static/vendor/nonexistent.js",
+			"/static/vendor/bootstrap-5.3.1",
+			"/static/vendor/bootstrap-5.3.1/",
+		} {
+			resp, err := http.Get(server.URL + badPath)
+			if err != nil {
+				t.Fatalf("Failed to GET %s: %v", badPath, err)
+			}
+			resp.Body.Close()
+
+			if resp.StatusCode != http.StatusNotFound {
+				t.Errorf("Expected 404 for %s, got %d", badPath, resp.StatusCode)
+			}
+			if got := resp.Header.Get("Cache-Control"); strings.Contains(got, "immutable") {
+				t.Errorf("Did not expect immutable Cache-Control on 404 for %s, got %q", badPath, got)
 			}
 		}
 	})
