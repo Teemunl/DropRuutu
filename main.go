@@ -577,6 +577,17 @@ func handleDownloadFolderZip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	absBase, err := filepath.Abs(uploadDir)
+	if err != nil {
+		http.Error(w, "Folder not found", http.StatusNotFound)
+		return
+	}
+	realBase, err := filepath.EvalSymlinks(absBase)
+	if err != nil {
+		http.Error(w, "Folder not found", http.StatusNotFound)
+		return
+	}
+
 	baseName := filepath.Base(safePath)
 	if baseName == "." || baseName == "/" || baseName == "\\" {
 		baseName = "root_folder"
@@ -609,6 +620,11 @@ func handleDownloadFolderZip(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 
+		// Skip all symlinks (file, directory, or dangling) so external files are never included
+		if d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+
 		// Use standard forward slashes inside ZIP archives
 		zipEntryPath := filepath.ToSlash(filepath.Join(safeFilename, rel))
 
@@ -629,18 +645,37 @@ func handleDownloadFolderZip(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 
+		if !d.Type().IsRegular() {
+			return nil
+		}
+
+		// Defense in depth against path races: ensure resolved target remains inside uploadDir
+		realPath, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return nil
+		}
+		relSym, err := filepath.Rel(realBase, realPath)
+		if err != nil || relSym == ".." || strings.HasPrefix(relSym, ".."+string(filepath.Separator)) {
+			return nil
+		}
+
+		file, err := os.Open(realPath)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+
+		fileInfo, err := file.Stat()
+		if err != nil || !fileInfo.Mode().IsRegular() {
+			return nil
+		}
+
 		header.Method = zip.Deflate // Use standard Deflate compression
 
 		writer, err := zipWriter.CreateHeader(header)
 		if err != nil {
 			return err
 		}
-
-		file, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer file.Close()
 
 		// Stream file content directly into zip stream
 		_, err = io.Copy(writer, file)
