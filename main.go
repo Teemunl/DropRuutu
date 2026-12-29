@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/skip2/go-qrcode"
@@ -33,6 +34,15 @@ var (
 	uploadDir = "./uploads"
 	port      = "3000"
 )
+
+const uploadBufSize = 1024 * 1024 // 1 MiB buffer for fast high-throughput disk I/O
+
+var uploadBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, uploadBufSize)
+		return &buf
+	},
+}
 
 type FileItem struct {
 	Name        string `json:"name"`
@@ -391,6 +401,9 @@ func handleUpload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		bufPtr := uploadBufPool.Get().(*[]byte)
+		defer uploadBufPool.Put(bufPtr)
+
 		for _, fileHeader := range files {
 			fileName := filepath.Base(fileHeader.Filename)
 			if fileName == "." || fileName == "/" || fileName == "\\" || fileName == "" {
@@ -411,8 +424,7 @@ func handleUpload(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
-			buf := make([]byte, 1024*1024) // 1MB buffer for fast high-throughput disk I/O
-			_, copyErr := io.CopyBuffer(dst, src, buf)
+			_, copyErr := io.CopyBuffer(dst, src, *bufPtr)
 			src.Close()
 			dst.Close()
 
@@ -424,7 +436,8 @@ func handleUpload(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		// Direct streaming parser via MultipartReader
-		buf := make([]byte, 1024*1024) // 1MB buffer
+		bufPtr := uploadBufPool.Get().(*[]byte)
+		defer uploadBufPool.Put(bufPtr)
 		uploadedCount := 0
 		var writtenFiles []string
 		initialDestFolder := destFolder
@@ -486,7 +499,7 @@ func handleUpload(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
-			_, copyErr := io.CopyBuffer(dst, part, buf)
+			_, copyErr := io.CopyBuffer(dst, part, *bufPtr)
 			dst.Close()
 			part.Close()
 

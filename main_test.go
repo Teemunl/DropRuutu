@@ -4,12 +4,14 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -318,5 +320,142 @@ func TestFileServer(t *testing.T) {
 			}
 		}
 	})
+}
+
+func buildMultipartUploadPayload(t testing.TB, folder string, files map[string][]byte) ([]byte, string) {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+
+	if folder != "" {
+		if err := writer.WriteField("folder", folder); err != nil {
+			t.Fatalf("Failed to write folder field: %v", err)
+		}
+	}
+
+	for name, data := range files {
+		part, err := writer.CreateFormFile("file", name)
+		if err != nil {
+			t.Fatalf("Failed to create form file %s: %v", name, err)
+		}
+		if _, err := part.Write(data); err != nil {
+			t.Fatalf("Failed to write form file %s: %v", name, err)
+		}
+	}
+
+	if err := writer.Close(); err != nil {
+		t.Fatalf("Failed to close multipart writer: %v", err)
+	}
+
+	return body.Bytes(), writer.FormDataContentType()
+}
+
+func TestHandleUploadConcurrentMultiFile(t *testing.T) {
+	prevUploadDir := uploadDir
+	tempDir := t.TempDir()
+	uploadDir = tempDir
+	defer func() { uploadDir = prevUploadDir }()
+
+	const (
+		workers        = 8
+		filesPerWorker = 3
+	)
+
+	runBranch := func(t *testing.T, branchName string, preParse bool) {
+		t.Helper()
+		var wg sync.WaitGroup
+		errCh := make(chan error, workers)
+
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func(workerID int) {
+				defer wg.Done()
+
+				folder := fmt.Sprintf("%s_worker_%d", branchName, workerID)
+				files := make(map[string][]byte, filesPerWorker)
+				for f := 0; f < filesPerWorker; f++ {
+					name := fmt.Sprintf("file_%d_%d.bin", workerID, f)
+					// Unique non-trivial payload per file to catch any buffer aliasing/corruption.
+					files[name] = bytes.Repeat([]byte{byte((workerID*17 + f*31 + 1) & 0xff)}, 32*1024+workerID*100+f)
+				}
+
+				payload, contentType := buildMultipartUploadPayload(t, "", files)
+				req := httptest.NewRequest(http.MethodPost, "/upload?folder="+folder, bytes.NewReader(payload))
+				req.Header.Set("Content-Type", contentType)
+				req.Header.Set("Accept", "application/json")
+
+				if preParse {
+					// Pre-parsing forces r.MultipartReader() to return an error so handleUpload
+					// exercises the ParseMultipartForm fallback branch.
+					if err := req.ParseMultipartForm(32 << 20); err != nil {
+						errCh <- fmt.Errorf("worker %d ParseMultipartForm: %w", workerID, err)
+						return
+					}
+				}
+
+				rec := httptest.NewRecorder()
+				handleUpload(rec, req)
+
+				if rec.Code != http.StatusOK {
+					errCh <- fmt.Errorf("worker %d expected 200 OK, got %d: %s", workerID, rec.Code, rec.Body.String())
+					return
+				}
+
+				for name, want := range files {
+					gotPath := filepath.Join(tempDir, folder, name)
+					got, err := os.ReadFile(gotPath)
+					if err != nil {
+						errCh <- fmt.Errorf("worker %d read %s: %w", workerID, gotPath, err)
+						return
+					}
+					if !bytes.Equal(got, want) {
+						errCh <- fmt.Errorf("worker %d content mismatch for %s: got %d bytes, want %d bytes", workerID, name, len(got), len(want))
+						return
+					}
+				}
+			}(w)
+		}
+
+		wg.Wait()
+		close(errCh)
+
+		for err := range errCh {
+			t.Error(err)
+		}
+	}
+
+	t.Run("MultipartReader streaming branch", func(t *testing.T) {
+		runBranch(t, "stream", false)
+	})
+
+	t.Run("ParseMultipartForm fallback branch", func(t *testing.T) {
+		runBranch(t, "fallback", true)
+	})
+}
+
+func BenchmarkHandleUploadSmallFile(b *testing.B) {
+	prevUploadDir := uploadDir
+	uploadDir = b.TempDir()
+	defer func() { uploadDir = prevUploadDir }()
+
+	fileData := bytes.Repeat([]byte("a"), 10*1024)
+	payload, contentType := buildMultipartUploadPayload(b, "", map[string][]byte{
+		"small.bin": fileData,
+	})
+
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/upload", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", contentType)
+		req.Header.Set("Accept", "application/json")
+
+		rec := httptest.NewRecorder()
+		handleUpload(rec, req)
+		if rec.Code != http.StatusOK {
+			b.Fatalf("expected status 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+	}
 }
 
