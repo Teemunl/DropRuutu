@@ -237,6 +237,97 @@ func TestFileServer(t *testing.T) {
 		}
 	})
 
+	// 7b. Test Streaming ZIP download excludes symlinks outside uploadDir
+	t.Run("GET /download-folder/symlink_test skips symlinks", func(t *testing.T) {
+		outsideDir, err := os.MkdirTemp("", "fileserver_outside_*")
+		if err != nil {
+			t.Fatalf("Failed to create outside temp dir: %v", err)
+		}
+		defer os.RemoveAll(outsideDir)
+
+		canaryContent := "INERT_CANARY_OUTSIDE_UPLOAD_DIR_847291"
+		outsideFile := filepath.Join(outsideDir, "outside_canary.txt")
+		if err := os.WriteFile(outsideFile, []byte(canaryContent), 0644); err != nil {
+			t.Fatalf("Failed to write outside canary file: %v", err)
+		}
+
+		outsideSubDir := filepath.Join(outsideDir, "outside_dir")
+		if err := os.MkdirAll(outsideSubDir, 0755); err != nil {
+			t.Fatalf("Failed to create outside dir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(outsideSubDir, "secret.txt"), []byte(canaryContent), 0644); err != nil {
+			t.Fatalf("Failed to write outside dir file: %v", err)
+		}
+
+		subDir := filepath.Join(tempDir, "symlink_test")
+		if err := os.MkdirAll(subDir, 0755); err != nil {
+			t.Fatalf("Failed to create symlink_test dir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(subDir, "safe.txt"), []byte("SAFE_IN_UPLOAD_DIR"), 0644); err != nil {
+			t.Fatalf("Failed to write safe.txt: %v", err)
+		}
+
+		if err := os.Symlink(outsideFile, filepath.Join(subDir, "link.txt")); err != nil {
+			t.Skipf("Skipping symlink test (os.Symlink unsupported): %v", err)
+		}
+		if err := os.Symlink(outsideSubDir, filepath.Join(subDir, "dir_link")); err != nil {
+			t.Fatalf("Failed to create directory symlink: %v", err)
+		}
+		if err := os.Symlink(filepath.Join(outsideDir, "nonexistent.txt"), filepath.Join(subDir, "dangling.txt")); err != nil {
+			t.Fatalf("Failed to create dangling symlink: %v", err)
+		}
+
+		resp, err := http.Get(server.URL + "/download-folder/symlink_test")
+		if err != nil {
+			t.Fatalf("Failed to download folder zip: %v", err)
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("Expected HTTP 200, got %d", resp.StatusCode)
+		}
+
+		zipBytes, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("Failed to read zip: %v", err)
+		}
+
+		zipReader, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
+		if err != nil {
+			t.Fatalf("Invalid zip response: %v", err)
+		}
+
+		foundSafe := false
+		for _, f := range zipReader.File {
+			base := filepath.Base(f.Name)
+			if base == "link.txt" || base == "dir_link" || base == "dangling.txt" || base == "secret.txt" {
+				t.Errorf("Unexpected symlink entry found in zip: %s", f.Name)
+			}
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatalf("Failed to open zip entry %s: %v", f.Name, err)
+			}
+			b, err := io.ReadAll(rc)
+			rc.Close()
+			if err != nil {
+				t.Fatalf("Failed to read zip entry %s: %v", f.Name, err)
+			}
+			if bytes.Contains(b, []byte(canaryContent)) {
+				t.Errorf("Outside canary content leaked in zip entry %s", f.Name)
+			}
+			if base == "safe.txt" {
+				foundSafe = true
+				if string(b) != "SAFE_IN_UPLOAD_DIR" {
+					t.Errorf("Expected safe.txt content 'SAFE_IN_UPLOAD_DIR', got %q", string(b))
+				}
+			}
+		}
+
+		if !foundSafe {
+			t.Errorf("safe.txt was not found inside the generated zip")
+		}
+	})
+
 	// 8. Test Delete
 	t.Run("POST /delete", func(t *testing.T) {
 		client := &http.Client{
