@@ -4,7 +4,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
+	"math/rand"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -319,4 +321,171 @@ func TestFileServer(t *testing.T) {
 		}
 	})
 }
+
+type discardResponseWriter struct {
+	header http.Header
+	status int
+}
+
+func TestHandleDownloadFolderZipCompressionMethod(t *testing.T) {
+	tempDir := t.TempDir()
+	origUploadDir := uploadDir
+	uploadDir = tempDir
+	t.Cleanup(func() {
+		uploadDir = origUploadDir
+	})
+
+	targetDir := filepath.Join(tempDir, "mixed")
+	if err := os.MkdirAll(targetDir, 0755); err != nil {
+		t.Fatalf("failed to create test dir: %v", err)
+	}
+
+	type testCase struct {
+		name           string
+		content        []byte
+		expectedMethod uint16
+	}
+
+	cases := []testCase{
+		{name: "photo.jpg", content: []byte("fake-jpeg-bytes-0123456789"), expectedMethod: zip.Store},
+		{name: "PHOTO_UPPER.JPG", content: []byte("fake-uppercase-jpeg-bytes"), expectedMethod: zip.Store},
+		{name: "clip.mp4", content: []byte("fake-mp4-video-stream-payload"), expectedMethod: zip.Store},
+		{name: "archive.zip", content: []byte("PK\x03\x04fake-nested-zip"), expectedMethod: zip.Store},
+		{name: "notes.txt", content: bytes.Repeat([]byte("compressible text line\n"), 20), expectedMethod: zip.Deflate},
+		{name: "README", content: bytes.Repeat([]byte("extensionless file content\n"), 15), expectedMethod: zip.Deflate},
+		{name: "empty.jpg", content: []byte{}, expectedMethod: zip.Store},
+		{name: "empty.txt", content: []byte{}, expectedMethod: zip.Deflate},
+	}
+
+	expectedByName := make(map[string]testCase, len(cases))
+	for _, tc := range cases {
+		if err := os.WriteFile(filepath.Join(targetDir, tc.name), tc.content, 0644); err != nil {
+			t.Fatalf("failed to write %s: %v", tc.name, err)
+		}
+		expectedByName[tc.name] = tc
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /download-folder/{folder...}", handleDownloadFolderZip)
+
+	req := httptest.NewRequest(http.MethodGet, "/download-folder/mixed", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d", rec.Code)
+	}
+
+	zipBytes := rec.Body.Bytes()
+	zipReader, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
+	if err != nil {
+		t.Fatalf("failed to read zip response: %v", err)
+	}
+
+	seen := make(map[string]bool, len(cases))
+	for _, f := range zipReader.File {
+		base := filepath.Base(f.Name)
+		tc, ok := expectedByName[base]
+		if !ok {
+			t.Errorf("unexpected file in zip: %s", f.Name)
+			continue
+		}
+		seen[base] = true
+
+		if f.Method != tc.expectedMethod {
+			t.Errorf("file %s: expected compression method %d, got %d", base, tc.expectedMethod, f.Method)
+		}
+
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatalf("failed to open zip entry %s: %v", f.Name, err)
+		}
+		gotBytes, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatalf("failed to read zip entry %s: %v", f.Name, err)
+		}
+
+		if !bytes.Equal(gotBytes, tc.content) {
+			t.Errorf("file %s: extracted content mismatch (got %d bytes, want %d bytes)", base, len(gotBytes), len(tc.content))
+		}
+	}
+
+	for _, tc := range cases {
+		if !seen[tc.name] {
+			t.Errorf("expected file %s missing from zip", tc.name)
+		}
+	}
+}
+
+func newDiscardResponseWriter() *discardResponseWriter {
+	return &discardResponseWriter{
+		header: make(http.Header),
+		status: http.StatusOK,
+	}
+}
+
+func (w *discardResponseWriter) Header() http.Header {
+	return w.header
+}
+
+func (w *discardResponseWriter) Write(p []byte) (int, error) {
+	return io.Discard.Write(p)
+}
+
+func (w *discardResponseWriter) WriteHeader(statusCode int) {
+	w.status = statusCode
+}
+
+func BenchmarkHandleDownloadFolderZipIncompressible(b *testing.B) {
+	tempDir := b.TempDir()
+	origUploadDir := uploadDir
+	uploadDir = tempDir
+	b.Cleanup(func() {
+		uploadDir = origUploadDir
+	})
+
+	mediaDir := filepath.Join(tempDir, "media")
+	if err := os.MkdirAll(mediaDir, 0755); err != nil {
+		b.Fatalf("failed to create media dir: %v", err)
+	}
+
+	const (
+		fileCount = 20
+		fileSize  = 1 << 20 // 1 MiB
+	)
+
+	rng := rand.New(rand.NewSource(42))
+	buf := make([]byte, fileSize)
+	for i := 0; i < fileCount; i++ {
+		if _, err := rng.Read(buf); err != nil {
+			b.Fatalf("failed to generate random bytes: %v", err)
+		}
+		ext := ".jpg"
+		if i%2 == 1 {
+			ext = ".mp4"
+		}
+		name := fmt.Sprintf("file_%02d%s", i, ext)
+		if err := os.WriteFile(filepath.Join(mediaDir, name), buf, 0644); err != nil {
+			b.Fatalf("failed to write %s: %v", name, err)
+		}
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /download-folder/{folder...}", handleDownloadFolderZip)
+
+	b.SetBytes(fileCount * fileSize)
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/download-folder/media", nil)
+		w := newDiscardResponseWriter()
+		mux.ServeHTTP(w, req)
+		if w.status != http.StatusOK {
+			b.Fatalf("unexpected status: %d", w.status)
+		}
+	}
+}
+
 
