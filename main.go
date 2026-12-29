@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"compress/flate"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/skip2/go-qrcode"
@@ -32,7 +34,54 @@ var styleCSS []byte
 var (
 	uploadDir = "./uploads"
 	port      = "3000"
+
+	compressedExtensions = map[string]struct{}{
+		".jpg":  {},
+		".jpeg": {},
+		".png":  {},
+		".webp": {},
+		".gif":  {},
+		".mp4":  {},
+		".mkv":  {},
+		".mov":  {},
+		".webm": {},
+		".mp3":  {},
+		".aac":  {},
+		".flac": {},
+		".ogg":  {},
+		".zip":  {},
+		".gz":   {},
+		".bz2":  {},
+		".xz":   {},
+		".7z":   {},
+		".rar":  {},
+		".zst":  {},
+		".pdf":  {},
+	}
+
+	zipCopyBufPool = sync.Pool{
+		New: func() any {
+			buf := make([]byte, 32*1024)
+			return &buf
+		},
+	}
 )
+
+type fileReaderOnly struct {
+	f *os.File
+}
+
+func (r fileReaderOnly) Read(p []byte) (int, error) {
+	return r.f.Read(p)
+}
+
+func zipCompressionMethod(name string) uint16 {
+	ext := strings.ToLower(filepath.Ext(name))
+	if _, ok := compressedExtensions[ext]; ok {
+		return zip.Store
+	}
+	return zip.Deflate
+}
 
 type FileItem struct {
 	Name        string `json:"name"`
@@ -593,6 +642,12 @@ func handleDownloadFolderZip(w http.ResponseWriter, r *http.Request) {
 
 	zipWriter := zip.NewWriter(w)
 	defer zipWriter.Close()
+	zipWriter.RegisterCompressor(zip.Deflate, func(out io.Writer) (io.WriteCloser, error) {
+		return flate.NewWriter(out, flate.BestSpeed)
+	})
+
+	buf := zipCopyBufPool.Get().(*[]byte)
+	defer zipCopyBufPool.Put(buf)
 
 	// Walk through the directory and stream each file into zipWriter
 	walkErr := filepath.WalkDir(safePath, func(path string, d fs.DirEntry, err error) error {
@@ -629,7 +684,7 @@ func handleDownloadFolderZip(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 
-		header.Method = zip.Deflate // Use standard Deflate compression
+		header.Method = zipCompressionMethod(d.Name())
 
 		writer, err := zipWriter.CreateHeader(header)
 		if err != nil {
@@ -643,7 +698,7 @@ func handleDownloadFolderZip(w http.ResponseWriter, r *http.Request) {
 		defer file.Close()
 
 		// Stream file content directly into zip stream
-		_, err = io.Copy(writer, file)
+		_, err = io.CopyBuffer(writer, fileReaderOnly{file}, *buf)
 		return err
 	})
 
