@@ -773,71 +773,77 @@ body, html {
                 });
         }
 
+        function createActionTile({ className, title, iconClass, label, badge, onClick }) {
+            const tile = document.createElement('div');
+            tile.className = className;
+            tile.title = title;
+            tile.addEventListener('click', onClick);
+
+            const top = document.createElement('div');
+            top.className = 'fs-tile-top';
+            const icon = document.createElement('i');
+            icon.className = iconClass;
+            top.appendChild(icon);
+
+            const bottom = document.createElement('div');
+            bottom.className = 'fs-tile-bottom';
+            const titleEl = document.createElement('div');
+            titleEl.className = 'fs-tile-title';
+            titleEl.textContent = label;
+            const badgeEl = document.createElement('span');
+            badgeEl.className = 'fs-tile-badge';
+            badgeEl.textContent = badge;
+            bottom.append(titleEl, badgeEl);
+
+            tile.append(top, bottom);
+            return tile;
+        }
+
         function displayFiles(items, path) {
             const fileList = document.getElementById('file-list');
-            let html = '';
+            const fragment = document.createDocumentFragment();
 
             // 1. Permanent metro Start Action Tiles
             // Upload Tile (Wide)
-            html += `
-                <div class="fs-tile fs-tile-wide fs-action-tile-upload" 
-                     onclick="document.getElementById('hidden-file-input').click()"
-                     title="Tap to upload files">
-                    <div class="fs-tile-top">
-                        <i class="bi bi-cloud-arrow-up fs-tile-icon"></i>
-                    </div>
-                    <div class="fs-tile-bottom">
-                        <div class="fs-tile-title">upload files</div>
-                        <span class="fs-tile-badge">action</span>
-                    </div>
-                </div>
-            `;
+            fragment.appendChild(createActionTile({
+                className: 'fs-tile fs-tile-wide fs-action-tile-upload',
+                title: 'Tap to upload files',
+                iconClass: 'bi bi-cloud-arrow-up fs-tile-icon',
+                label: 'upload files',
+                badge: 'action',
+                onClick: () => document.getElementById('hidden-file-input').click()
+            }));
 
             // New Folder Tile (Square)
-            html += `
-                <div class="fs-tile fs-action-tile-folder" 
-                     onclick="showCreateFolderModal()"
-                     title="Create new folder">
-                    <div class="fs-tile-top">
-                        <i class="bi bi-folder-plus fs-tile-icon"></i>
-                    </div>
-                    <div class="fs-tile-bottom">
-                        <div class="fs-tile-title">new folder</div>
-                        <span class="fs-tile-badge">action</span>
-                    </div>
-                </div>
-            `;
+            fragment.appendChild(createActionTile({
+                className: 'fs-tile fs-action-tile-folder',
+                title: 'Create new folder',
+                iconClass: 'bi bi-folder-plus fs-tile-icon',
+                label: 'new folder',
+                badge: 'action',
+                onClick: () => showCreateFolderModal()
+            }));
 
             // Connect Phone QR Tile (Square)
-            html += `
-                <div class="fs-tile fs-action-tile-qr" 
-                     onclick="showQRModal()"
-                     title="Connect Phone via QR Code">
-                    <div class="fs-tile-top">
-                        <i class="bi bi-qr-code fs-tile-icon"></i>
-                    </div>
-                    <div class="fs-tile-bottom">
-                        <div class="fs-tile-title">connect phone</div>
-                        <span class="fs-tile-badge">qr code</span>
-                    </div>
-                </div>
-            `;
+            fragment.appendChild(createActionTile({
+                className: 'fs-tile fs-action-tile-qr',
+                title: 'Connect Phone via QR Code',
+                iconClass: 'bi bi-qr-code fs-tile-icon',
+                label: 'connect phone',
+                badge: 'qr code',
+                onClick: () => showQRModal()
+            }));
 
             // Download ZIP Tile (if inside a subfolder)
             if (path) {
-                html += `
-                    <div class="fs-tile fs-action-tile-zip" 
-                         onclick="downloadCurrentFolder()"
-                         title="Download current folder as ZIP">
-                        <div class="fs-tile-top">
-                            <i class="bi bi-download fs-tile-icon"></i>
-                        </div>
-                        <div class="fs-tile-bottom">
-                            <div class="fs-tile-title">download zip</div>
-                            <span class="fs-tile-badge">archive</span>
-                        </div>
-                    </div>
-                `;
+                fragment.appendChild(createActionTile({
+                    className: 'fs-tile fs-action-tile-zip',
+                    title: 'Download current folder as ZIP',
+                    iconClass: 'bi bi-download fs-tile-icon',
+                    label: 'download zip',
+                    badge: 'archive',
+                    onClick: () => downloadCurrentFolder()
+                }));
             }
 
             if (items && items.length > 0) {
@@ -852,61 +858,125 @@ body, html {
                     const itemPath = path ? `${path}/${item.name}` : item.name;
 
                     if (item.isDirectory) {
-                        html += `
-                            <div class="fs-tile fs-folder-tile"
-                                 onclick="openFolder('${item.name}')"
-                                 ondragover="handleFolderDragOver(event)"
-                                 ondragleave="handleFolderDragLeave(event)"
-                                 ondrop="handleFolderDrop(event, '${item.name}')"
-                                 draggable="true"
-                                 ondragstart="handleItemDragStart(event, '${itemPath}', '${item.name}', true)"
-                                 ondragend="handleItemDragEnd(event)">
-                                <div class="fs-tile-top">
-                                    <i class="bi bi-folder-fill fs-tile-icon"></i>
-                                    <div class="fs-tile-actions" onclick="event.stopPropagation()">
-                                        <button class="fs-action-btn" onclick="downloadFolder('${item.name}')" title="Download ZIP">
-                                            <i class="bi bi-download"></i>
-                                        </button>
-                                        <button class="fs-action-btn btn-del" onclick="deleteItem('${itemPath}', true)" title="Delete">
-                                            <i class="bi bi-trash"></i>
-                                        </button>
-                                    </div>
-                                </div>
-                                <div class="fs-tile-bottom">
-                                    <div class="fs-tile-title" title="${item.name}">${item.name}</div>
-                                    <span class="fs-tile-badge">folder</span>
-                                </div>
-                            </div>
-                        `;
+                        const tile = document.createElement('div');
+                        tile.className = 'fs-tile fs-folder-tile';
+                        tile.draggable = true;
+                        tile.addEventListener('click', () => openFolder(item.name));
+                        tile.addEventListener('dragover', handleFolderDragOver);
+                        tile.addEventListener('dragleave', handleFolderDragLeave);
+                        tile.addEventListener('drop', event => handleFolderDrop(event, item.name));
+                        tile.addEventListener('dragstart', event => handleItemDragStart(event, itemPath, item.name, true));
+                        tile.addEventListener('dragend', handleItemDragEnd);
+
+                        const top = document.createElement('div');
+                        top.className = 'fs-tile-top';
+
+                        const folderIcon = document.createElement('i');
+                        folderIcon.className = 'bi bi-folder-fill fs-tile-icon';
+
+                        const actions = document.createElement('div');
+                        actions.className = 'fs-tile-actions';
+                        actions.addEventListener('click', event => event.stopPropagation());
+
+                        const downloadBtn = document.createElement('button');
+                        downloadBtn.type = 'button';
+                        downloadBtn.className = 'fs-action-btn';
+                        downloadBtn.title = 'Download ZIP';
+                        downloadBtn.addEventListener('click', () => downloadFolder(item.name));
+                        const downloadIcon = document.createElement('i');
+                        downloadIcon.className = 'bi bi-download';
+                        downloadBtn.appendChild(downloadIcon);
+
+                        const deleteBtn = document.createElement('button');
+                        deleteBtn.type = 'button';
+                        deleteBtn.className = 'fs-action-btn btn-del';
+                        deleteBtn.title = 'Delete';
+                        deleteBtn.addEventListener('click', () => deleteItem(itemPath, true));
+                        const deleteIcon = document.createElement('i');
+                        deleteIcon.className = 'bi bi-trash';
+                        deleteBtn.appendChild(deleteIcon);
+
+                        actions.append(downloadBtn, deleteBtn);
+                        top.append(folderIcon, actions);
+
+                        const bottom = document.createElement('div');
+                        bottom.className = 'fs-tile-bottom';
+
+                        const titleEl = document.createElement('div');
+                        titleEl.className = 'fs-tile-title';
+                        titleEl.title = item.name;
+                        titleEl.textContent = item.name;
+
+                        const badgeEl = document.createElement('span');
+                        badgeEl.className = 'fs-tile-badge';
+                        badgeEl.textContent = 'folder';
+
+                        bottom.append(titleEl, badgeEl);
+                        tile.append(top, bottom);
+                        fragment.appendChild(tile);
                     } else {
                         const theme = getFileTheme(item.name);
-                        html += `
-                            <div class="fs-tile ${theme.cls}"
-                                 draggable="true"
-                                 ondragstart="handleItemDragStart(event, '${itemPath}', '${item.name}', false)"
-                                 ondragend="handleItemDragEnd(event)">
-                                <div class="fs-tile-top">
-                                    <i class="bi ${theme.icon} fs-tile-icon"></i>
-                                    <div class="fs-tile-actions" onclick="event.stopPropagation()">
-                                        <a href="/download/${encodeURIComponent(itemPath)}" class="fs-action-btn" title="Download">
-                                            <i class="bi bi-download"></i>
-                                        </a>
-                                        <button class="fs-action-btn btn-del" onclick="deleteItem('${itemPath}', false)" title="Delete">
-                                            <i class="bi bi-trash"></i>
-                                        </button>
-                                    </div>
-                                </div>
-                                <div class="fs-tile-bottom" onclick="window.location.href='/download/${encodeURIComponent(itemPath)}'">
-                                    <div class="fs-tile-title" title="${item.name}">${item.name}</div>
-                                    <span class="fs-tile-badge">${theme.ext}</span>
-                                </div>
-                            </div>
-                        `;
+                        const downloadUrl = `/download/${encodeURIComponent(itemPath)}`;
+
+                        const tile = document.createElement('div');
+                        tile.className = `fs-tile ${theme.cls}`;
+                        tile.draggable = true;
+                        tile.addEventListener('dragstart', event => handleItemDragStart(event, itemPath, item.name, false));
+                        tile.addEventListener('dragend', handleItemDragEnd);
+
+                        const top = document.createElement('div');
+                        top.className = 'fs-tile-top';
+
+                        const fileIcon = document.createElement('i');
+                        fileIcon.className = `bi ${theme.icon} fs-tile-icon`;
+
+                        const actions = document.createElement('div');
+                        actions.className = 'fs-tile-actions';
+                        actions.addEventListener('click', event => event.stopPropagation());
+
+                        const downloadLink = document.createElement('a');
+                        downloadLink.href = downloadUrl;
+                        downloadLink.className = 'fs-action-btn';
+                        downloadLink.title = 'Download';
+                        const downloadIcon = document.createElement('i');
+                        downloadIcon.className = 'bi bi-download';
+                        downloadLink.appendChild(downloadIcon);
+
+                        const deleteBtn = document.createElement('button');
+                        deleteBtn.type = 'button';
+                        deleteBtn.className = 'fs-action-btn btn-del';
+                        deleteBtn.title = 'Delete';
+                        deleteBtn.addEventListener('click', () => deleteItem(itemPath, false));
+                        const deleteIcon = document.createElement('i');
+                        deleteIcon.className = 'bi bi-trash';
+                        deleteBtn.appendChild(deleteIcon);
+
+                        actions.append(downloadLink, deleteBtn);
+                        top.append(fileIcon, actions);
+
+                        const bottom = document.createElement('div');
+                        bottom.className = 'fs-tile-bottom';
+                        bottom.addEventListener('click', () => {
+                            window.location.href = downloadUrl;
+                        });
+
+                        const titleEl = document.createElement('div');
+                        titleEl.className = 'fs-tile-title';
+                        titleEl.title = item.name;
+                        titleEl.textContent = item.name;
+
+                        const badgeEl = document.createElement('span');
+                        badgeEl.className = 'fs-tile-badge';
+                        badgeEl.textContent = theme.ext;
+
+                        bottom.append(titleEl, badgeEl);
+                        tile.append(top, bottom);
+                        fragment.appendChild(tile);
                     }
                 });
             }
 
-            fileList.innerHTML = html;
+            fileList.replaceChildren(fragment);
         }
 
         function openFolder(folderName) {
@@ -927,37 +997,86 @@ body, html {
 
         function updateTitle(path) {
             const titleEl = document.getElementById('fs-title');
+            const link = document.createElement('a');
+            link.href = '#';
+
             if (path) {
                 const parts = path.split('/');
                 const currentName = parts[parts.length - 1];
                 const parentPath = parts.slice(0, -1).join('/');
-                titleEl.innerHTML = `<a href="#" onclick="loadDirectory('${parentPath}')" title="Back">← ${currentName.toLowerCase()}</a>`;
+                link.title = 'Back';
+                link.textContent = `← ${currentName.toLowerCase()}`;
+                link.addEventListener('click', event => {
+                    event.preventDefault();
+                    loadDirectory(parentPath);
+                });
             } else {
-                titleEl.innerHTML = `<a href="#" onclick="loadDirectory('')">start</a>`;
+                link.textContent = 'start';
+                link.addEventListener('click', event => {
+                    event.preventDefault();
+                    loadDirectory('');
+                });
             }
+
+            titleEl.replaceChildren(link);
         }
 
         function updateBreadcrumb(path) {
             const breadcrumb = document.getElementById('breadcrumb');
-            let html = `
-                <a href="#" onclick="navigateToPath('')" ondragover="handleFolderDragOver(event)" ondragleave="handleFolderDragLeave(event)" ondrop="handleFolderDrop(event, '')">start</a>
-            `;
-            
+            const fragment = document.createDocumentFragment();
+
+            const rootLink = document.createElement('a');
+            rootLink.href = '#';
+            rootLink.textContent = 'start';
+            rootLink.addEventListener('click', event => {
+                event.preventDefault();
+                navigateToPath('');
+            });
+            rootLink.addEventListener('dragover', handleFolderDragOver);
+            rootLink.addEventListener('dragleave', handleFolderDragLeave);
+            rootLink.addEventListener('drop', event => handleFolderDrop(event, ''));
+            fragment.appendChild(rootLink);
+
             if (path) {
                 const parts = path.split('/');
                 let accum = '';
                 parts.forEach((part, index) => {
                     accum = accum ? `${accum}/${part}` : part;
+                    const targetPath = accum;
                     const isLast = (index === parts.length - 1);
-                    html += ` <span class="crumb-sep">></span> `;
+
+                    fragment.appendChild(document.createTextNode(' '));
+                    const sep = document.createElement('span');
+                    sep.className = 'crumb-sep';
+                    sep.textContent = '>';
+                    fragment.appendChild(sep);
+                    fragment.appendChild(document.createTextNode(' '));
+
                     if (isLast) {
-                        html += `<span class="crumb-active" ondragover="handleFolderDragOver(event)" ondragleave="handleFolderDragLeave(event)" ondrop="handleFolderDrop(event, '${accum}')">${part}</span>`;
+                        const activeSpan = document.createElement('span');
+                        activeSpan.className = 'crumb-active';
+                        activeSpan.textContent = part;
+                        activeSpan.addEventListener('dragover', handleFolderDragOver);
+                        activeSpan.addEventListener('dragleave', handleFolderDragLeave);
+                        activeSpan.addEventListener('drop', event => handleFolderDrop(event, targetPath));
+                        fragment.appendChild(activeSpan);
                     } else {
-                        html += `<a href="#" onclick="navigateToPath('${accum}')" ondragover="handleFolderDragOver(event)" ondragleave="handleFolderDragLeave(event)" ondrop="handleFolderDrop(event, '${accum}')">${part}</a>`;
+                        const link = document.createElement('a');
+                        link.href = '#';
+                        link.textContent = part;
+                        link.addEventListener('click', event => {
+                            event.preventDefault();
+                            navigateToPath(targetPath);
+                        });
+                        link.addEventListener('dragover', handleFolderDragOver);
+                        link.addEventListener('dragleave', handleFolderDragLeave);
+                        link.addEventListener('drop', event => handleFolderDrop(event, targetPath));
+                        fragment.appendChild(link);
                     }
                 });
             }
-            breadcrumb.innerHTML = html;
+
+            breadcrumb.replaceChildren(fragment);
         }
 
         function downloadCurrentFolder() {
@@ -1061,31 +1180,54 @@ body, html {
                 const itemEl = document.createElement('div');
                 itemEl.className = 'fs-upload-item';
                 itemEl.id = uploadId;
-                itemEl.innerHTML = `
-                    <div class="fs-upload-item-header">
-                        <span class="fs-upload-item-name" title="${file.name}">${file.name}</span>
-                        <div class="fs-upload-item-right">
-                            <span class="fs-upload-item-percent" id="${uploadId}-percent">0%</span>
-                            <button type="button" class="fs-upload-cancel-btn" id="${uploadId}-cancel" title="Cancel upload">
-                                <i class="bi bi-x-lg"></i>
-                            </button>
-                        </div>
-                    </div>
-                    <div class="fs-upload-bar-track">
-                        <div class="fs-upload-bar-fill" id="${uploadId}-bar"></div>
-                    </div>
-                    <div class="fs-upload-item-stats">
-                        <span id="${uploadId}-transferred">0 B / ${formatBytes(file.size)}</span>
-                        <span id="${uploadId}-speed">starting...</span>
-                    </div>
-                `;
-                itemsContainer.appendChild(itemEl);
 
-                const percentEl = itemEl.querySelector(`#${uploadId}-percent`);
-                const barEl = itemEl.querySelector(`#${uploadId}-bar`);
-                const transferredEl = itemEl.querySelector(`#${uploadId}-transferred`);
-                const speedEl = itemEl.querySelector(`#${uploadId}-speed`);
-                const cancelBtn = itemEl.querySelector(`#${uploadId}-cancel`);
+                const headerEl = document.createElement('div');
+                headerEl.className = 'fs-upload-item-header';
+
+                const nameEl = document.createElement('span');
+                nameEl.className = 'fs-upload-item-name';
+                nameEl.title = file.name;
+                nameEl.textContent = file.name;
+
+                const rightEl = document.createElement('div');
+                rightEl.className = 'fs-upload-item-right';
+
+                const percentEl = document.createElement('span');
+                percentEl.className = 'fs-upload-item-percent';
+                percentEl.id = `${uploadId}-percent`;
+                percentEl.textContent = '0%';
+
+                const cancelBtn = document.createElement('button');
+                cancelBtn.type = 'button';
+                cancelBtn.className = 'fs-upload-cancel-btn';
+                cancelBtn.id = `${uploadId}-cancel`;
+                cancelBtn.title = 'Cancel upload';
+                const cancelIcon = document.createElement('i');
+                cancelIcon.className = 'bi bi-x-lg';
+                cancelBtn.appendChild(cancelIcon);
+
+                rightEl.append(percentEl, cancelBtn);
+                headerEl.append(nameEl, rightEl);
+
+                const trackEl = document.createElement('div');
+                trackEl.className = 'fs-upload-bar-track';
+                const barEl = document.createElement('div');
+                barEl.className = 'fs-upload-bar-fill';
+                barEl.id = `${uploadId}-bar`;
+                trackEl.appendChild(barEl);
+
+                const statsEl = document.createElement('div');
+                statsEl.className = 'fs-upload-item-stats';
+                const transferredEl = document.createElement('span');
+                transferredEl.id = `${uploadId}-transferred`;
+                transferredEl.textContent = `0 B / ${formatBytes(file.size)}`;
+                const speedEl = document.createElement('span');
+                speedEl.id = `${uploadId}-speed`;
+                speedEl.textContent = 'starting...';
+                statsEl.append(transferredEl, speedEl);
+
+                itemEl.append(headerEl, trackEl, statsEl);
+                itemsContainer.appendChild(itemEl);
 
                 const xhr = new XMLHttpRequest();
                 let isCancelled = false;
@@ -1255,14 +1397,29 @@ body, html {
         }
 
         function showError(message) {
-            document.getElementById('file-list').innerHTML = `
-                <div class="fs-empty">
-                    <i class="bi bi-exclamation-triangle text-danger"></i>
-                    <h3 class="text-danger">error</h3>
-                    <p class="text-secondary">${message}</p>
-                    <button class="btn btn-fs-primary mt-3" onclick="loadDirectory(currentPath)">retry</button>
-                </div>
-            `;
+            const fileList = document.getElementById('file-list');
+            const emptyEl = document.createElement('div');
+            emptyEl.className = 'fs-empty';
+
+            const iconEl = document.createElement('i');
+            iconEl.className = 'bi bi-exclamation-triangle text-danger';
+
+            const headingEl = document.createElement('h3');
+            headingEl.className = 'text-danger';
+            headingEl.textContent = 'error';
+
+            const msgEl = document.createElement('p');
+            msgEl.className = 'text-secondary';
+            msgEl.textContent = message == null ? '' : String(message);
+
+            const retryBtn = document.createElement('button');
+            retryBtn.type = 'button';
+            retryBtn.className = 'btn btn-fs-primary mt-3';
+            retryBtn.textContent = 'retry';
+            retryBtn.addEventListener('click', () => loadDirectory(currentPath));
+
+            emptyEl.append(iconEl, headingEl, msgEl, retryBtn);
+            fileList.replaceChildren(emptyEl);
         }
 
         function showQRModal() {

@@ -3,14 +3,19 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
+	"html"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestFileServer(t *testing.T) {
@@ -318,5 +323,159 @@ func TestFileServer(t *testing.T) {
 			}
 		}
 	})
+}
+
+func findHeadlessBrowser() string {
+	for _, bin := range []string{"google-chrome", "chromium", "chromium-browser"} {
+		if path, err := exec.LookPath(bin); err == nil {
+			return path
+		}
+	}
+	return ""
+}
+
+func TestXSSSafeDOMRendering(t *testing.T) {
+	origUploadDir := uploadDir
+	tempDir := t.TempDir()
+	uploadDir = tempDir
+	t.Cleanup(func() {
+		uploadDir = origUploadDir
+	})
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /css/style.css", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		w.Write(styleCSS)
+	})
+	mux.HandleFunc("GET /", handleIndex)
+	mux.HandleFunc("GET /api/folder", handleAPIFolder)
+	mux.HandleFunc("POST /folder", handleCreateFolder)
+	mux.HandleFunc("POST /upload", handleUpload)
+	mux.HandleFunc("GET /download/{path...}", handleDownloadFile)
+	mux.HandleFunc("GET /download-folder/{folder...}", handleDownloadFolderZip)
+	mux.HandleFunc("POST /delete", handleDelete)
+	mux.HandleFunc("POST /move", handleMove)
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	folderMarker := `<span data-xss-marker="canary">probe's "folder"`
+	fileMarker := `<span data-xss-marker="file-canary">quote'test".<b data-xss-marker="ext-canary">x`
+
+	// Create folder with HTML and quote characters
+	resp, err := http.PostForm(server.URL+"/folder", map[string][]string{
+		"name": {folderMarker},
+	})
+	if err != nil {
+		t.Fatalf("Failed to create folder: %v", err)
+	}
+	resp.Body.Close()
+
+	// Upload file with HTML and quote characters in both stem and extension
+	body := &bytes.Buffer{}
+	writer := multipart.NewWriter(body)
+	part, err := writer.CreateFormFile("file", fileMarker)
+	if err != nil {
+		t.Fatalf("Failed to create form file: %v", err)
+	}
+	if _, err := part.Write([]byte("canary file payload")); err != nil {
+		t.Fatalf("Failed to write form file: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("Failed to close multipart writer: %v", err)
+	}
+
+	req, err := http.NewRequest("POST", server.URL+"/upload", body)
+	if err != nil {
+		t.Fatalf("Failed to create upload request: %v", err)
+	}
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.Header.Set("X-Requested-With", "XMLHttpRequest")
+	uploadResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("Failed to upload file: %v", err)
+	}
+	uploadResp.Body.Close()
+	if uploadResp.StatusCode != http.StatusOK {
+		t.Fatalf("Expected 200 from upload, got %d", uploadResp.StatusCode)
+	}
+
+	// Verify API returns both items verbatim
+	apiResp, err := http.Get(server.URL + "/api/folder")
+	if err != nil {
+		t.Fatalf("Failed to call /api/folder: %v", err)
+	}
+	defer apiResp.Body.Close()
+
+	var listing APIResponse
+	if err := json.NewDecoder(apiResp.Body).Decode(&listing); err != nil {
+		t.Fatalf("Failed to decode /api/folder response: %v", err)
+	}
+	if len(listing.Items) != 2 {
+		t.Fatalf("Expected 2 items in listing, got %+v", listing.Items)
+	}
+
+	// Verify index.html no longer interpolates untrusted values into innerHTML
+	htmlSrc := string(indexHTML)
+	for _, forbidden := range []string{
+		"fileList.innerHTML",
+		"titleEl.innerHTML",
+		"breadcrumb.innerHTML",
+		"itemEl.innerHTML",
+	} {
+		if strings.Contains(htmlSrc, forbidden) {
+			t.Errorf("templates/index.html must not use %s", forbidden)
+		}
+	}
+
+	browser := findHeadlessBrowser()
+	if browser == "" {
+		t.Skip("headless Chromium/Chrome not installed; skipping browser DOM assertion")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, browser,
+		"--headless",
+		"--no-sandbox",
+		"--disable-gpu",
+		"--virtual-time-budget=5000",
+		"--dump-dom",
+		server.URL+"/",
+	)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("Failed to render page in headless browser (%s): %v", browser, err)
+	}
+	dom := string(out)
+
+	// Zero injected DOM elements for any marker
+	for _, injectedTag := range []string{
+		`<span data-xss-marker="canary"`,
+		`<span data-xss-marker="file-canary"`,
+		`<b data-xss-marker="ext-canary"`,
+	} {
+		if strings.Contains(dom, injectedTag) {
+			t.Errorf("XSS vulnerability: injected DOM node %q found in rendered DOM", injectedTag)
+		}
+	}
+
+	// Literal text must be HTML-escaped inside text nodes
+	escapedFolder := html.EscapeString(folderMarker)
+	// Note: Chrome's --dump-dom serializes text nodes escaping <, >, & (not quotes), while attributes escape "
+	expectedFolderText := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(folderMarker)
+	expectedFileText := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(fileMarker)
+	expectedExtText := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(`<B DATA-XSS-MARKER="EXT-CANARY">X`)
+
+	if !strings.Contains(dom, expectedFolderText) && !strings.Contains(dom, escapedFolder) {
+		t.Errorf("Expected folder name %q to render as literal text in DOM", folderMarker)
+	}
+	if !strings.Contains(dom, expectedFileText) {
+		t.Errorf("Expected file name %q to render as literal text in DOM", fileMarker)
+	}
+	if !strings.Contains(dom, expectedExtText) {
+		t.Errorf("Expected file extension badge %q to render as literal text in DOM", `<B DATA-XSS-MARKER="EXT-CANARY">X`)
+	}
 }
 
